@@ -136,8 +136,8 @@ class D4ScienceSpawner(KubeSpawner):
             "--FileContentsManager.use_atomic_writing=False",
             "--ResourceUseDisplay.track_cpu_percent=True",
             "--NotebookApp.iopub_data_rate_limit=100000000",
-            "--SingleUserNotebookApp.default_url=%s" % url,
-            "--ServerApp.default_url=%s" % url,
+            f"--SingleUserNotebookApp.default_url={url}",
+            f"--ServerApp.default_url={url}",
         ] + args
 
     def get_volume_name(self, name):
@@ -258,8 +258,8 @@ class D4ScienceSpawner(KubeSpawner):
                         )
                         resources_info.append(f"{p['Cut']['Cores']} Cores")
                     if "Memory" in p["Cut"]:
-                        override["mem_limit"] = (
-                            "%(#text)s%(@unit)s" % p["Cut"]["Memory"]
+                        override["mem_limit"] = "{#text}{@unit}".format(
+                            **p["Cut"]["Memory"]
                         )
                         resources_info.append(f"{override['mem_limit']} RAM")
                 if p.get("@gpu", {}) == "true":

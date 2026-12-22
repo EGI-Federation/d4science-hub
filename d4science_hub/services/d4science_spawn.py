@@ -29,7 +29,6 @@ class D4ScienceHandler(HubOAuthenticated, RequestHandler):
             dest_url,
             permanent=False,
         )
-        return
 
 
 def main():
@@ -42,7 +41,7 @@ def main():
                 HubOAuthCallbackHandler,
             ),
             (
-                r"%s/[^/]*" % os.environ["JUPYTERHUB_SERVICE_PREFIX"],
+                r"{}/[^/]*".format(os.environ["JUPYTERHUB_SERVICE_PREFIX"]),
                 D4ScienceHandler,
             ),
         ],

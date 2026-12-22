@@ -84,18 +84,17 @@ async def test_get_args():
 
     # if not RStudio
     args = spawner.get_args()
-    assert set(
-        ["--SingleUserNotebookApp.default_url=/foo", "--ServerApp.default_url=/foo"]
-    ).issubset(args)
+    assert {
+        "--SingleUserNotebookApp.default_url=/foo",
+        "--ServerApp.default_url=/foo",
+    }.issubset(args)
 
     # if RStudio
     with mock.patch("d4science_hub.spawner.D4ScienceSpawner.orm_spawner") as m_orm:
         m_orm.name = "RStudio"
         spawner.default_url = "/foo"
         args = spawner.get_args()
-        assert set(
-            [
-                "--SingleUserNotebookApp.default_url=/rstudio",
-                "--ServerApp.default_url=/rstudio",
-            ]
-        ).issubset(args)
+        assert {
+            "--SingleUserNotebookApp.default_url=/rstudio",
+            "--ServerApp.default_url=/rstudio",
+        }.issubset(args)

@@ -11,7 +11,7 @@ from jupyterhub.utils import url_path_join
 from oauthenticator.generic import GenericOAuthenticator
 from oauthenticator.oauth2 import OAuthLoginHandler
 from tornado import web
-from tornado.httpclient import AsyncHTTPClient, HTTPError, HTTPRequest
+from tornado.httpclient import HTTPError
 from traitlets import Bool, List, Unicode
 
 D4SCIENCE_REGISTRY_BASE_URL = os.environ.get(
@@ -104,55 +104,52 @@ class D4ScienceOauthenticator(GenericOAuthenticator):
             self.d4science_oidc_url, ".well-known/openid-configuration"
         )
         self.log.debug("Getting OIDC discovery info at %s", discovery_url)
-        http_client = AsyncHTTPClient()
-        req = HTTPRequest(discovery_url, method="GET")
         try:
-            resp = await http_client.fetch(req)
+            resp = await self.httpfetch(discovery_url, method="GET")
+            jwks_uri = resp["jwks_uri"]
         except HTTPError as e:
             # whatever, get out
             self.log.warning("Discovery endpoint not working? %s", e)
             raise web.HTTPError(403)
-        jwks_uri = json.loads(resp.body.decode("utf8", "replace"))["jwks_uri"]
         self.log.debug("Getting JWKS info at %s", jwks_uri)
-        req = HTTPRequest(jwks_uri, method="GET")
         try:
-            resp = await http_client.fetch(req)
+            resp = await self.httpfetch(jwks_uri, method="GET")
+            jwks_keys = resp["keys"]
         except HTTPError as e:
             # whatever, get out
             self.log.warning("Unable to get jwks info: %s", e)
             raise web.HTTPError(403)
         self._pubkeys = {}
-        jwks_keys = json.loads(resp.body.decode("utf8", "replace"))["keys"]
         for jwk in jwks_keys:
             kid = jwk["kid"]
             self._pubkeys[kid] = jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(jwk))
         return self._pubkeys
 
-    async def get_uma_token(self, context, audience, access_token, extra_params={}):
+    async def get_uma_token(self, context, audience, access_token, extra_params=None):
+        if extra_params is None:
+            extra_params = {}
         body = {
             "grant_type": "urn:ietf:params:oauth:grant-type:uma-ticket",
             "claim_token_format": "urn:ietf:params:oauth:token-type:jwt",
             "audience": audience,
         }
         body.update(extra_params)
-        http_client = AsyncHTTPClient()
-        req = HTTPRequest(
-            self.token_url,
-            method="POST",
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
-                "Authorization": f"Bearer {access_token}",
-            },
-            body=urlencode(body),
-        )
         try:
-            resp = await http_client.fetch(req)
+            resp = await self.httpfetch(
+                self.token_url,
+                method="POST",
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+                    "Authorization": f"Bearer {access_token}",
+                },
+                body=urlencode(body),
+            )
+            token = resp["access_token"]
         except HTTPError as e:
             # whatever, get out
             self.log.warning("Unable to get the permission for user: %s", e)
             raise web.HTTPError(403)
         self.log.debug("Got UMA ticket from server...")
-        token = json.loads(resp.body.decode("utf8", "replace"))["access_token"]
         kid = jwt.get_unverified_header(token)["kid"]
         key = (await self.get_iam_public_keys())[kid]
         decoded_token = jwt.decode(
@@ -168,22 +165,20 @@ class D4ScienceOauthenticator(GenericOAuthenticator):
         # discover WPS if enabled
         wps_endpoint = {}
         if D4SCIENCE_DISCOVER_WPS.lower() in ["true", "1"]:
-            http_client = AsyncHTTPClient()
-            req = HTTPRequest(
-                self.dm_infosys_url,
-                method="GET",
-                headers={
-                    "Authorization": f"Bearer {access_token}",
-                },
-            )
             try:
-                resp = await http_client.fetch(req)
+                resp = await self.httpfetch(
+                    self.dm_infosys_url,
+                    method="GET",
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                    },
+                    parse_json=False,
+                )
+                self.log.debug(resp.body)
             except HTTPError as e:
                 self.log.warning("Unable to get the resources for user: %s", e)
-                self.log.debug(req)
                 # no need to fail here
                 return wps_endpoint
-            self.log.debug(resp.body)
             dm = xmltodict.parse(resp.body)
             try:
                 for ap in dm["serviceEndpoints"]["Resource"]["Profile"]["AccessPoint"]:
@@ -198,20 +193,18 @@ class D4ScienceOauthenticator(GenericOAuthenticator):
         return wps_endpoint
 
     async def get_resources(self, access_token):
-        http_client = AsyncHTTPClient()
-        req = HTTPRequest(
-            self.jupyterhub_infosys_url,
-            method="GET",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-            },
-        )
         try:
-            resp = await http_client.fetch(req)
+            resp = await self.httpfetch(
+                self.jupyterhub_infosys_url,
+                method="GET",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                },
+                parse_json=False,
+            )
         except HTTPError as e:
             # whatever, get out
             self.log.warning("Unable to get the resources for user: %s", e)
-            self.log.debug(req)
             raise web.HTTPError(403)
         self.log.debug("Got resources description...")
         # Assume that this will fly
@@ -230,14 +223,14 @@ class D4ScienceOauthenticator(GenericOAuthenticator):
         self.log.debug("Context is %s", context)
         if not context:
             self.log.error("Unable to get the user context")
-            raise web.HTTPError(403)
+            raise web.HTTPError(403, log_error="Unable to get the user context.")
         access_token = user_data["auth_state"]["access_token"]
         extra_params = {
             "claim_token": base64.b64encode(
                 json.dumps({"context": [f"{context}"]}).encode("utf-8")
             )
         }
-        token, decoded_token = await self.get_uma_token(
+        _token, decoded_token = await self.get_uma_token(
             context, self.client_id, access_token, extra_params
         )
         ws_token, decoded_ws_token = await self.get_uma_token(
@@ -268,6 +261,23 @@ class D4ScienceOauthenticator(GenericOAuthenticator):
         user_data["auth_state"].update(await self.get_wps(ws_token))
         return user_data
 
+    def reconcile_auth_state_hook(self, authenticator, auth_model, existing_auth_state):
+        new_auth_state = auth_model["auth_state"]
+        d4s_keys = [
+            "D4SCIENCE_WPS_URL",
+            "access_token",
+            "permissions",
+            "context",
+            "namespace",
+            "label",
+            "resources",
+            "roles",
+        ]
+        for k in d4s_keys:
+            if k not in auth_model and k in existing_auth_state:
+                new_auth_state[k] = existing_auth_state[k]
+        return new_auth_state
+
     async def pre_spawn_start(self, user, spawner):
         """Pass relevant variables to spawner via environment variable"""
         auth_state = await user.get_auth_state()
@@ -280,11 +290,15 @@ class D4ScienceOauthenticator(GenericOAuthenticator):
         label = auth_state.get("label", None)
         if label:
             spawner.extra_labels[self.d4science_label_name] = label
-        # GCUBE_TOKEN should be removed in the future
-        spawner.environment["GCUBE_TOKEN"] = auth_state["access_token"]
-        spawner.environment["D4SCIENCE_TOKEN"] = auth_state["access_token"]
-        # GCUBE_CONTEXT should be removed in the future
-        spawner.environment["GCUBE_CONTEXT"] = unquote(auth_state["context"])
-        spawner.environment["D4SCIENCE_CONTEXT"] = unquote(auth_state["context"])
+        if "access_token" in auth_state:
+            access_token = auth_state["access_token"]
+            # GCUBE_TOKEN should be removed in the future
+            spawner.environment["GCUBE_TOKEN"] = access_token
+            spawner.environment["D4SCIENCE_TOKEN"] = access_token
+        if "context" in auth_state:
+            context = unquote(auth_state.get("context"))
+            # GCUBE_CONTEXT should be removed in the future
+            spawner.environment["GCUBE_CONTEXT"] = context
+            spawner.environment["D4SCIENCE_CONTEXT"] = context
         if "D4SCIENCE_WPS_URL" in auth_state:
             spawner.environment["DATAMINER_URL"] = auth_state["D4SCIENCE_WPS_URL"]
