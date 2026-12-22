@@ -3,7 +3,6 @@
 from unittest import mock
 
 import pytest
-
 from d4science_hub.spawner import D4ScienceSpawner
 
 
